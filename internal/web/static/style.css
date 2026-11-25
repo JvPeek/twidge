@@ -337,6 +337,19 @@ input[type="text"], input[type="password"], select {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+.creds-help {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.creds-help a {
+  color: var(--purple-hover);
+  text-decoration: underline;
+}
+.creds-help a:hover {
+  color: #fff;
+}
 input:focus-visible, select:focus-visible, button:focus-visible {
   outline: 2px solid var(--purple-hover);
   outline-offset: 2px;
