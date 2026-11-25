@@ -77,9 +77,9 @@ var EventSpecs = []EventSpec{
 	{Type: "channel.prediction.end", Version: "1", RequiredScopes: reqOr("channel:read:predictions", "channel:manage:predictions"), ConditionMode: CondBroadcaster},
 
 	// Hype Train & Ads
-	{Type: "channel.hype_train.begin", Version: "1", RequiredScopes: req("channel:read:hype_train"), ConditionMode: CondBroadcaster},
-	{Type: "channel.hype_train.progress", Version: "1", RequiredScopes: req("channel:read:hype_train"), ConditionMode: CondBroadcaster},
-	{Type: "channel.hype_train.end", Version: "1", RequiredScopes: req("channel:read:hype_train"), ConditionMode: CondBroadcaster},
+	{Type: "channel.hype_train.begin", Version: "2", RequiredScopes: req("channel:read:hype_train"), ConditionMode: CondBroadcaster},
+	{Type: "channel.hype_train.progress", Version: "2", RequiredScopes: req("channel:read:hype_train"), ConditionMode: CondBroadcaster},
+	{Type: "channel.hype_train.end", Version: "2", RequiredScopes: req("channel:read:hype_train"), ConditionMode: CondBroadcaster},
 	{Type: "channel.ad_break.begin", Version: "1", RequiredScopes: req("channel:read:ads"), ConditionMode: CondBroadcaster},
 
 	// Moderation & Shoutouts
