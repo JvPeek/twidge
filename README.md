@@ -1,5 +1,7 @@
 # twidge
 
+**Twitch + bridge = twidge.**
+
 `twidge` is a Docker-ready Go daemon that bridges Twitch's EventSub WebSocket API and Helix REST API to MQTT and back across multiple Twitch accounts. Write bots and automation against clean MQTT topics without dealing with Twitch OAuth, WebSocket reconnects, or REST endpoints directly.
 
 ## Features
