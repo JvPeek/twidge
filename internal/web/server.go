@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -31,6 +32,10 @@ type Server struct {
 	supervisor *account.Supervisor
 	mqttTarget string
 	httpServer *http.Server
+
+	addrMu      sync.RWMutex
+	cachedAddr  string
+	addrExpires time.Time
 }
 
 // NewServer creates the HTTP/WebSocket server.
@@ -145,20 +150,43 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 // handleMQTTProxy transparently bridges WebSocket binary frames to the configured MQTT TCP broker.
 func (s *Server) handleMQTTProxy(w http.ResponseWriter, r *http.Request) {
+	// Dial TCP broker concurrently while completing the WebSocket handshake.
+	type dialRes struct {
+		conn net.Conn
+		err  error
+	}
+	dialCh := make(chan dialRes, 1)
+	go func() {
+		addr := s.resolveMQTTAddr()
+		c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+		if err == nil {
+			if tc, ok := c.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+			}
+		}
+		dialCh <- dialRes{conn: c, err: err}
+	}()
+
 	wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		Subprotocols:       []string{"mqtt", "mqttv3.1"},
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
+		go func() {
+			if res := <-dialCh; res.conn != nil {
+				_ = res.conn.Close()
+			}
+		}()
 		return
 	}
 	defer wsConn.CloseNow()
 
-	tcpConn, err := net.DialTimeout("tcp", s.mqttTarget, 5*time.Second)
-	if err != nil {
+	res := <-dialCh
+	if res.err != nil {
 		_ = wsConn.Close(websocket.StatusInternalError, "mqtt broker unreachable")
 		return
 	}
+	tcpConn := res.conn
 	defer tcpConn.Close()
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -197,6 +225,39 @@ func (s *Server) handleMQTTProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+func (s *Server) resolveMQTTAddr() string {
+	s.addrMu.RLock()
+	if s.cachedAddr != "" && time.Now().Before(s.addrExpires) {
+		addr := s.cachedAddr
+		s.addrMu.RUnlock()
+		return addr
+	}
+	s.addrMu.RUnlock()
+
+	host, port, err := net.SplitHostPort(s.mqttTarget)
+	if err != nil {
+		return s.mqttTarget
+	}
+	ips, err := net.LookupHost(host)
+	if err != nil || len(ips) == 0 {
+		return s.mqttTarget
+	}
+	// Prefer IPv4 address first to avoid slow IPv6 fallback in container networks.
+	chosen := ips[0]
+	for _, ip := range ips {
+		if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() != nil {
+			chosen = ip
+			break
+		}
+	}
+	resolved := net.JoinHostPort(chosen, port)
+	s.addrMu.Lock()
+	s.cachedAddr = resolved
+	s.addrExpires = time.Now().Add(60 * time.Second)
+	s.addrMu.Unlock()
+	return resolved
 }
 
 func parseMQTTTarget(raw string) (string, error) {

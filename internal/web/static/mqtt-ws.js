@@ -10,6 +10,7 @@ export class MqttWsClient {
     this.rxBuf = new Uint8Array(0);
     this.pingTimer = null;
     this.reconnectTimer = null;
+    this.reconnectDelay = 400;
     this.closed = false;
     this.onStatus = opts.onStatus || (() => {});
     this.enc = new TextEncoder();
@@ -61,7 +62,9 @@ export class MqttWsClient {
 
   scheduleReconnect() {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = setTimeout(() => this.connect(), 2500);
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(3000, Math.round(this.reconnectDelay * 1.5));
+    this.reconnectTimer = setTimeout(() => this.connect(), delay);
   }
 
   sendConnect() {
@@ -116,15 +119,29 @@ export class MqttWsClient {
   }
 
   sendSubscribe(filter) {
+    this.sendSubscribeMany([filter]);
+  }
+
+  sendSubscribeMany(filters) {
+    if (!filters || filters.length === 0) return;
     const pid = this.nextPid();
-    const f = this.enc.encode(filter);
-    const body = new Uint8Array(2 + 2 + f.length + 1);
-    body[0] = (pid >> 8) & 0xff;
-    body[1] = pid & 0xff;
-    body[2] = (f.length >> 8) & 0xff;
-    body[3] = f.length & 0xff;
-    body.set(f, 4);
-    body[4 + f.length] = 0x00; // QoS 0
+    const parts = [new Uint8Array([(pid >> 8) & 0xff, pid & 0xff])];
+    for (const filter of filters) {
+      const f = this.enc.encode(filter);
+      const item = new Uint8Array(2 + f.length + 1);
+      item[0] = (f.length >> 8) & 0xff;
+      item[1] = f.length & 0xff;
+      item.set(f, 2);
+      item[2 + f.length] = 0x00; // QoS 0
+      parts.push(item);
+    }
+    const total = parts.reduce((acc, p) => acc + p.length, 0);
+    const body = new Uint8Array(total);
+    let offset = 0;
+    for (const p of parts) {
+      body.set(p, offset);
+      offset += p.length;
+    }
     this.sendFrame(0x82, body);
   }
 
@@ -185,11 +202,10 @@ export class MqttWsClient {
     switch (type) {
       case 2: // CONNACK
         if (body[1] === 0) {
+          this.reconnectDelay = 400;
           this.onStatus("connected");
           this.startPing();
-          for (const filter of this.subs.keys()) {
-            this.sendSubscribe(filter);
-          }
+          this.sendSubscribeMany([...this.subs.keys()]);
         }
         break;
       case 3: { // PUBLISH

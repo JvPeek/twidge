@@ -94,32 +94,26 @@ function selectAccount(name) {
   state.selectedChannel = acc.channels?.[0]?.login || acc.login || "";
 
   state.accountUnsubs.push(
-    mq.subscribe(`${base}/meta/capabilities`, (_t, data) => {
-      if (data && typeof data === "object") {
+    mq.subscribe(`${base}/#`, (topic, data) => {
+      if (!data) return;
+      const sub = topic.slice(base.length + 1);
+      if (sub === "meta/capabilities" && typeof data === "object") {
         state.caps.set(acc.name, data);
         renderCapabilities();
+      } else if (sub === "logs") {
+        pushLog(acc.name, data);
+      } else if (sub === "chat/message") {
+        pushChat(acc.name, { kind: "msg", ...data });
+      } else if (sub === "chat/notification") {
+        pushChat(acc.name, { kind: "notice", ...data });
+      } else if (sub === "error") {
+        pushLog(acc.name, {
+          ts: new Date().toISOString(),
+          level: "error",
+          category: data.action || "error",
+          message: data.message || JSON.stringify(data),
+        });
       }
-    }),
-    mq.subscribe(`${base}/logs`, (_t, data) => {
-      if (!data) return;
-      pushLog(acc.name, data);
-    }),
-    mq.subscribe(`${base}/chat/message`, (_t, data) => {
-      if (!data) return;
-      pushChat(acc.name, { kind: "msg", ...data });
-    }),
-    mq.subscribe(`${base}/chat/notification`, (_t, data) => {
-      if (!data) return;
-      pushChat(acc.name, { kind: "notice", ...data });
-    }),
-    mq.subscribe(`${base}/error`, (_t, data) => {
-      if (!data) return;
-      pushLog(acc.name, {
-        ts: new Date().toISOString(),
-        level: "error",
-        category: data.action || "error",
-        message: data.message || JSON.stringify(data),
-      });
     })
   );
 
