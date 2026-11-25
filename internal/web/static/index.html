@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>twidge — Twitch ↔ MQTT Bridge</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/config.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">TW</div>
+        <div>
+          <h1>twidge</h1>
+          <span class="subtitle">Twitch ↔ MQTT</span>
+        </div>
+      </div>
+
+      <div class="status-pill" id="mqtt-status">
+        <span class="dot"></span>
+        <span id="mqtt-status-text">Connecting MQTT…</span>
+      </div>
+
+      <div class="sidebar-header">
+        <span>Accounts / Bots</span>
+        <button id="btn-open-auth" class="btn btn-primary btn-sm">+ Connect</button>
+      </div>
+
+      <ul id="account-list" class="account-list"></ul>
+
+      <div class="sidebar-footer">
+        <div class="hint">Control Plane</div>
+        <code id="sys-topic-label">twidge/_sys</code>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <div id="empty-state" class="empty-state">
+        <h2>No Twitch Account Selected</h2>
+        <p>Connect a Twitch account via OAuth to stream EventSub events, chat, and Helix commands over MQTT.</p>
+        <button id="btn-empty-connect" class="btn btn-primary">Connect Twitch Account</button>
+      </div>
+
+      <div id="account-view" class="account-view hidden">
+        <header class="workspace-header">
+          <div class="account-title">
+            <span class="dot" id="hdr-ws-dot"></span>
+            <div>
+              <h2 id="hdr-account-name">account</h2>
+              <div class="meta-line">
+                <span id="hdr-twitch-login"></span>
+                <span>•</span>
+                <code id="hdr-base-topic"></code>
+                <span>•</span>
+                <span id="hdr-subs-count">0 subs</span>
+              </div>
+            </div>
+          </div>
+
+          <nav class="tabs" role="tablist">
+            <button class="tab active" data-tab="chat">Interactive Chat</button>
+            <button class="tab" data-tab="logs">Bot Logs</button>
+            <button class="tab" data-tab="channels">Channels &amp; Config</button>
+            <button class="tab" data-tab="caps">Capabilities</button>
+          </nav>
+        </header>
+
+        <!-- TAB: CHAT -->
+        <section id="tab-chat" class="tab-panel active">
+          <div class="chat-toolbar">
+            <label>
+              Channel:
+              <select id="chat-channel-select"></select>
+            </label>
+            <span class="muted" id="chat-topic-hint"></span>
+          </div>
+          <div id="chat-feed" class="chat-feed"></div>
+          <form id="chat-form" class="chat-composer">
+            <input id="chat-input" type="text" placeholder="Send message as bot via MQTT…" autocomplete="off" required>
+            <button type="submit" class="btn btn-primary">Send</button>
+          </form>
+        </section>
+
+        <!-- TAB: LOGS -->
+        <section id="tab-logs" class="tab-panel">
+          <div class="logs-toolbar">
+            <div class="filter-group">
+              <button class="chip active" data-level="all">ALL</button>
+              <button class="chip" data-level="event">EVENT</button>
+              <button class="chip" data-level="cmd">CMD</button>
+              <button class="chip" data-level="error">ERROR</button>
+              <button class="chip" data-level="info">INFO</button>
+            </div>
+            <button id="btn-clear-logs" class="btn btn-ghost btn-sm">Clear View</button>
+          </div>
+          <div id="logs-feed" class="logs-feed"></div>
+        </section>
+
+        <!-- TAB: CHANNELS & CONFIG -->
+        <section id="tab-channels" class="tab-panel">
+          <div class="grid-two">
+            <div class="card">
+              <h3>Watched Channels</h3>
+              <p class="muted">Add Twitch channels for this bot/account to monitor via EventSub.</p>
+              <form id="channel-add-form" class="inline-form">
+                <input id="channel-add-input" type="text" placeholder="twitch_username" required>
+                <button type="submit" class="btn btn-primary">Add Channel</button>
+              </form>
+              <ul id="channel-list" class="channel-list"></ul>
+            </div>
+
+            <div class="card">
+              <h3>MQTT &amp; Account Settings</h3>
+              <form id="account-config-form" class="stack-form">
+                <label>
+                  Base Topic
+                  <input id="cfg-base-topic" type="text" required>
+                </label>
+                <label class="checkbox-row">
+                  <input id="cfg-publish-raw" type="checkbox">
+                  <span>Publish raw EventSub payloads (<code>&lt;base_topic&gt;/raw/#</code>)</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="cfg-enabled" type="checkbox">
+                  <span>Account Enabled</span>
+                </label>
+                <div class="btn-row">
+                  <button type="submit" class="btn btn-primary">Save Settings</button>
+                  <button type="button" id="btn-reconnect-account" class="btn btn-ghost">Reconnect WS</button>
+                  <button type="button" id="btn-delete-account" class="btn btn-danger">Delete Account</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: CAPABILITIES -->
+        <section id="tab-caps" class="tab-panel">
+          <div class="grid-two">
+            <div class="card">
+              <h3>Granted OAuth Scopes</h3>
+              <div id="caps-scopes" class="badge-wrap"></div>
+              <h3 class="mt">Enabled EventSub Topics</h3>
+              <div id="caps-events-ok" class="badge-wrap"></div>
+              <h3 class="mt">Disabled Events (Missing Scopes)</h3>
+              <div id="caps-events-no" class="missing-list"></div>
+            </div>
+            <div class="card">
+              <h3>Available MQTT Commands</h3>
+              <div id="caps-cmds-ok" class="badge-wrap"></div>
+              <h3 class="mt">Unavailable Commands (Missing Scopes)</h3>
+              <div id="caps-cmds-no" class="missing-list"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="auth-dialog" class="modal">
+    <form id="auth-form" method="GET" action="/auth/start">
+      <div class="modal-header">
+        <h3>Connect Twitch Account</h3>
+        <button type="button" id="btn-close-auth" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="stack-form">
+        <div id="twitch-creds-toggle-row" class="hidden">
+          <button type="button" id="btn-toggle-creds" class="btn btn-ghost btn-sm">Change Twitch App Credentials</button>
+        </div>
+        <div id="twitch-creds-box" class="creds-box">
+          <div class="creds-title">Twitch Developer App Credentials</div>
+          <label>
+            Twitch Client ID
+            <input id="auth-client-id" type="text" placeholder="Your Twitch App Client ID">
+          </label>
+          <label>
+            Twitch Client Secret
+            <input id="auth-client-secret" type="password" placeholder="Your Twitch App Client Secret">
+          </label>
+        </div>
+        <label>
+          Account / Bot Name
+          <input name="account" type="text" placeholder="e.g. streamer or mybot" required>
+        </label>
+        <label>
+          MQTT Base Topic
+          <input name="base_topic" type="text" placeholder="twidge/mybot (optional)">
+        </label>
+        <label>
+          Permission Preset
+          <select name="preset">
+            <option value="broadcaster">Broadcaster (All Channel + Chat + Mod Events)</option>
+            <option value="bot">Bot (Chat + Mod + Followers + Whispers)</option>
+            <option value="minimal">Minimal (Chat Read/Write Only)</option>
+          </select>
+        </label>
+        <label>
+          Extra Custom Scopes (optional)
+          <input name="scopes" type="text" placeholder="space or comma separated">
+        </label>
+        <div class="muted small">
+          OAuth Callback URI: <code id="oauth-redirect-hint"></code>
+        </div>
+        <div class="btn-row">
+          <button type="submit" class="btn btn-primary">Authorize on Twitch →</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

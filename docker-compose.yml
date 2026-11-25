@@ -1,0 +1,18 @@
+services:
+  twidge:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "7342:7342"
+    environment:
+      TWIDGE_MQTT_URL: ${TWIDGE_MQTT_URL:-tcp://host.docker.internal:1883}
+      TWIDGE_MQTT_USER: ${TWIDGE_MQTT_USER:-}
+      TWIDGE_MQTT_PASS: ${TWIDGE_MQTT_PASS:-}
+      TWIDGE_HTTP_ADDR: ${TWIDGE_HTTP_ADDR:-:7342}
+      TWIDGE_PUBLIC_URL: ${TWIDGE_PUBLIC_URL:-http://localhost:7342}
+      TWIDGE_SYS_TOPIC: ${TWIDGE_SYS_TOPIC:-twidge/_sys}
+      TWIDGE_DATA_DIR: /data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/data
