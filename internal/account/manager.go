@@ -60,9 +60,40 @@ func (s *Supervisor) Start(ctx context.Context) error {
 			s.startAccount(rec)
 		}
 	}
+	s.PublishDocsSnapshot()
 	s.PublishSettingsSnapshot()
 	s.PublishAccountsSnapshot()
 	return nil
+}
+
+// PublishDocsSnapshot publishes the full event/command catalog on <sysTopic>/docs.
+func (s *Supervisor) PublishDocsSnapshot() {
+	events := make([]map[string]any, 0, len(twitch.EventSpecs))
+	for _, ev := range twitch.EventSpecs {
+		var sample any
+		_ = json.Unmarshal(twitch.SampleEventPayload(ev.Type, "123456", "streamer"), &sample)
+		events = append(events, map[string]any{
+			"type":            ev.Type,
+			"version":         ev.Version,
+			"topic":           "<base_topic>/events/" + ev.Type,
+			"required_scopes": ev.RequiredScopes,
+			"condition_mode":  ev.ConditionMode,
+			"sample":          sample,
+		})
+	}
+	cmds := make([]map[string]any, 0, len(twitch.CommandSpecs))
+	for _, cmd := range twitch.CommandSpecs {
+		cmds = append(cmds, map[string]any{
+			"action":          cmd.Action,
+			"topic":           "<base_topic>/cmd/" + cmd.Action,
+			"required_scopes": cmd.RequiredScopes,
+			"description":     cmd.Description,
+		})
+	}
+	_ = s.mq.PublishJSON(s.sysTopic+"/docs", true, map[string]any{
+		"events":   events,
+		"commands": cmds,
+	})
 }
 
 // PublishSettingsSnapshot publishes retained non-secret Twitch app status on <sysTopic>/settings.
@@ -337,9 +368,57 @@ func (s *Supervisor) handleSysCommand(topic string, payload []byte) {
 		}
 		reply(true, map[string]any{"messages": mgr.chatHistory.Recent(limit)}, "")
 
+	case "events/history":
+		limit := 100
+		if l, ok := req["limit"].(float64); ok && l > 0 {
+			limit = int(l)
+		}
+		s.mu.RLock()
+		mgr := s.managers[accName]
+		s.mu.RUnlock()
+		if mgr == nil {
+			reply(true, map[string]any{"events": []any{}}, "")
+			return
+		}
+		reply(true, map[string]any{"events": mgr.eventHistory.Recent(limit)}, "")
+
+	case "event/emulate":
+		subType, _ := req["type"].(string)
+		if subType == "" {
+			reply(false, nil, "type is required")
+			return
+		}
+		s.mu.RLock()
+		mgr := s.managers[accName]
+		s.mu.RUnlock()
+		if mgr == nil {
+			reply(false, nil, fmt.Sprintf("account %q is not running", accName))
+			return
+		}
+		var evBytes json.RawMessage
+		if evObj, ok := req["event"]; ok && evObj != nil {
+			evBytes, _ = json.Marshal(evObj)
+		} else {
+			mgr.mu.RLock()
+			uid, login := mgr.rec.Token.UserID, mgr.rec.Token.Login
+			mgr.mu.RUnlock()
+			evBytes = twitch.SampleEventPayload(subType, uid, login)
+		}
+		mgr.EmulateEvent(subType, evBytes)
+		reply(true, map[string]any{"emulated": subType}, "")
+
 	default:
 		reply(false, nil, fmt.Sprintf("unknown system command %q", action))
 	}
+}
+
+// EventRecord stores a normalized channel event for history queries.
+type EventRecord struct {
+	Timestamp string `json:"ts"`
+	Type      string `json:"type"`
+	Subtopic  string `json:"subtopic"`
+	Emulated  bool   `json:"emulated,omitempty"`
+	Payload   any    `json:"payload"`
 }
 
 // Manager coordinates one Twitch account across auth, EventSub, Helix, and MQTT.
@@ -356,22 +435,24 @@ type Manager struct {
 	activeSubs  int
 	cancel      context.CancelFunc
 
-	helix       *helix.Client
-	es          *eventsub.Client
-	logs        *logbus.RingBuffer[logbus.LogEntry]
-	chatHistory *logbus.RingBuffer[normalize.ChatMessage]
+	helix        *helix.Client
+	es           *eventsub.Client
+	logs         *logbus.RingBuffer[logbus.LogEntry]
+	chatHistory  *logbus.RingBuffer[normalize.ChatMessage]
+	eventHistory *logbus.RingBuffer[EventRecord]
 }
 
 func newManager(cfg config.Config, store *config.StateStore, oauth *auth.Manager, mq mqtt.Publisher, rec config.AccountRecord, onSnapshot func()) *Manager {
 	m := &Manager{
-		cfg:         cfg,
-		store:       store,
-		oauth:       oauth,
-		mq:          mq,
-		onSnapshot:  onSnapshot,
-		rec:         rec,
-		logs:        logbus.NewRingBuffer[logbus.LogEntry](300),
-		chatHistory: logbus.NewRingBuffer[normalize.ChatMessage](200),
+		cfg:          cfg,
+		store:        store,
+		oauth:        oauth,
+		mq:           mq,
+		onSnapshot:   onSnapshot,
+		rec:          rec,
+		logs:         logbus.NewRingBuffer[logbus.LogEntry](300),
+		chatHistory:  logbus.NewRingBuffer[normalize.ChatMessage](200),
+		eventHistory: logbus.NewRingBuffer[EventRecord](250),
 	}
 	m.helix = helix.NewClient(func() string {
 		cid, _ := store.GetTwitchApp()
@@ -542,13 +623,35 @@ func (m *Manager) publishStatus() {
 	})
 }
 
+// EmulateEvent injects a synthetic EventSub notification through the full normalizer and MQTT pipeline.
+func (m *Manager) EmulateEvent(subType string, event json.RawMessage) {
+	rawEnv, _ := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"message_id":        fmt.Sprintf("emu-%d", time.Now().UnixNano()),
+			"message_type":      "notification",
+			"message_timestamp": time.Now().UTC().Format(time.RFC3339),
+			"subscription_type": subType,
+			"emulated":          true,
+		},
+		"payload": map[string]any{
+			"subscription": map[string]any{"id": "emulated", "type": subType},
+			"event":        json.RawMessage(event),
+		},
+	})
+	m.processEvent(subType, rawEnv, event, true)
+}
+
 func (m *Manager) onEventSub(subType string, rawEnvelope json.RawMessage, event json.RawMessage) {
+	m.processEvent(subType, rawEnvelope, event, false)
+}
+
+func (m *Manager) processEvent(subType string, rawEnvelope json.RawMessage, event json.RawMessage, emulated bool) {
 	m.mu.RLock()
 	base := m.rec.BaseTopic
 	pubRaw := m.rec.PublishRaw
 	m.mu.RUnlock()
 
-	if pubRaw {
+	if pubRaw && len(rawEnvelope) > 0 {
 		_ = m.mq.PublishJSON(base+"/raw/"+subType, false, json.RawMessage(rawEnvelope))
 	}
 
@@ -556,8 +659,23 @@ func (m *Manager) onEventSub(subType string, rawEnvelope json.RawMessage, event 
 	if msg, ok := norm.Payload.(normalize.ChatMessage); ok {
 		m.chatHistory.Add(msg)
 	}
-	_ = m.mq.PublishJSON(base+"/"+norm.Subtopic, false, norm.Payload)
-	m.Log("event", subType, "Published "+norm.Subtopic, nil)
+
+	// Publish every channel event uniformly under <base_topic>/events/<subType>.
+	eventTopic := base + "/events/" + subType
+	_ = m.mq.PublishJSON(eventTopic, false, norm.Payload)
+
+	// Also publish chat-specific convenience topics (chat/message, chat/notification, etc.).
+	if norm.Subtopic != "events/"+subType {
+		_ = m.mq.PublishJSON(base+"/"+norm.Subtopic, false, norm.Payload)
+	}
+
+	m.eventHistory.Add(EventRecord{
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+		Type:      subType,
+		Subtopic:  "events/" + subType,
+		Emulated:  emulated,
+		Payload:   norm.Payload,
+	})
 }
 
 func (m *Manager) handleCommand(topic string, payload []byte) {

@@ -5,14 +5,18 @@ const SYS = cfg.sysTopic;
 
 const state = {
   accounts: [],
+  docs: { events: [], commands: [] },
   twitchConfigured: false,
   twitchClientId: "",
   selectedName: null,
   activeTab: "chat",
   logFilter: "all",
+  eventFilter: "",
+  docsFilter: "",
   selectedChannel: "",
   caps: new Map(),       // accountName -> capabilities
   logs: new Map(),       // accountName -> LogEntry[]
+  events: new Map(),     // accountName -> EventRecord[]
   chats: new Map(),      // accountName -> ChatEntry[]
   pendingReqs: new Map(),
   accountUnsubs: [],
@@ -35,6 +39,13 @@ el("sys-topic-label").textContent = SYS;
 el("oauth-redirect-hint").textContent = cfg.redirectURI || `${location.origin}/auth/callback`;
 
 // Control plane subscriptions
+mq.subscribe(`${SYS}/docs`, (_topic, data) => {
+  if (!data || !Array.isArray(data.events)) return;
+  state.docs = data;
+  populateEmulatorTypes();
+  renderDocs();
+});
+
 mq.subscribe(`${SYS}/settings`, (_topic, data) => {
   if (!data || typeof data !== "object") return;
   state.twitchConfigured = !!data.twitch_configured;
@@ -102,6 +113,14 @@ function selectAccount(name) {
         renderCapabilities();
       } else if (sub === "logs") {
         pushLog(acc.name, data);
+      } else if (sub.startsWith("events/")) {
+        const evType = sub.slice("events/".length);
+        pushEvent(acc.name, {
+          ts: data.timestamp || new Date().toISOString(),
+          type: evType,
+          subtopic: sub,
+          payload: data,
+        });
       } else if (sub === "chat/message") {
         pushChat(acc.name, { kind: "msg", ...data });
       } else if (sub === "chat/notification") {
@@ -124,6 +143,12 @@ function selectAccount(name) {
       renderLogs();
     }
   });
+  sendSysCmd("events/history", { account: acc.name, limit: 150 }).then((res) => {
+    if (res.ok && res.data?.events) {
+      state.events.set(acc.name, res.data.events);
+      renderEvents();
+    }
+  });
   sendSysCmd("chat/history", { account: acc.name, limit: 100 }).then((res) => {
     if (res.ok && res.data?.messages) {
       state.chats.set(acc.name, res.data.messages.map((m) => ({ kind: "msg", ...m })));
@@ -136,6 +161,7 @@ function selectAccount(name) {
   renderChannelsConfig();
   renderCapabilities();
   renderChat();
+  renderEvents();
   renderLogs();
 }
 
@@ -149,6 +175,14 @@ function pushLog(accName, entry) {
   if (list.length > 300) list.shift();
   state.logs.set(accName, list);
   if (state.selectedName === accName) renderLogs();
+}
+
+function pushEvent(accName, entry) {
+  const list = state.events.get(accName) || [];
+  list.push(entry);
+  if (list.length > 250) list.shift();
+  state.events.set(accName, list);
+  if (state.selectedName === accName) renderEvents();
 }
 
 function pushChat(accName, entry) {
@@ -229,6 +263,111 @@ function renderChat() {
     feed.appendChild(div);
   }
   feed.scrollTop = feed.scrollHeight;
+}
+
+function renderEvents() {
+  const acc = currentAccount();
+  const feed = el("events-feed");
+  if (!acc || !feed) return;
+  const q = state.eventFilter.toLowerCase();
+  const items = (state.events.get(acc.name) || []).filter((ev) => {
+    if (!q) return true;
+    return ev.type.toLowerCase().includes(q) || JSON.stringify(ev.payload).toLowerCase().includes(q);
+  });
+
+  feed.innerHTML = "";
+  for (const ev of items) {
+    const det = document.createElement("details");
+    det.className = "event-row";
+    const t = ev.ts ? new Date(ev.ts).toLocaleTimeString() : "";
+    const preview = summarizeEvent(ev.type, ev.payload);
+    det.innerHTML = `
+      <summary>
+        <span class="muted">${esc(t)}</span>
+        <code>${esc(ev.type)}</code>
+        ${ev.emulated ? `<span class="emu-tag">EMULATED</span>` : ""}
+        <span>${esc(preview)}</span>
+      </summary>
+      <pre>${esc(JSON.stringify(ev.payload, null, 2))}</pre>
+    `;
+    feed.appendChild(det);
+  }
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function summarizeEvent(type, p) {
+  if (!p || typeof p !== "object") return "";
+  if (type === "channel.chat.message") return `${p.user?.login || "user"}: ${p.text || ""}`;
+  if (type === "channel.follow") return `${p.user_login || p.user_name || "user"} followed`;
+  if (type === "channel.subscribe") return `${p.user_login || "user"} subscribed (tier ${p.tier || "?"})`;
+  if (type === "channel.subscription.gift") return `${p.user_login || "anon"} gifted ${p.total || 1} subs`;
+  if (type === "channel.raid") return `${p.from_broadcaster_user_login || "?"} raided with ${p.viewers || 0} viewers`;
+  if (type === "channel.cheer") return `${p.user_login || "anon"} cheered ${p.bits || 0} bits`;
+  return p.user_login || p.title || p.system_message || "";
+}
+
+function populateEmulatorTypes() {
+  const sel = el("emu-type-select");
+  if (!sel || !state.docs.events.length) return;
+  const prev = sel.value;
+  sel.innerHTML = "";
+  for (const ev of state.docs.events) {
+    const opt = document.createElement("option");
+    opt.value = ev.type;
+    opt.textContent = `${ev.type} (v${ev.version})`;
+    sel.appendChild(opt);
+  }
+  sel.value = prev || "channel.chat.message";
+  loadEmulatorSample(sel.value);
+}
+
+function loadEmulatorSample(evType) {
+  const spec = state.docs.events.find((e) => e.type === evType);
+  if (!spec) return;
+  const sample = structuredClone(spec.sample || {});
+  const acc = currentAccount();
+  if (acc) {
+    if ("broadcaster_user_id" in sample && acc.user_id) sample.broadcaster_user_id = acc.user_id;
+    if ("broadcaster_user_login" in sample && acc.login) sample.broadcaster_user_login = acc.login;
+    if ("broadcaster_user_name" in sample && acc.login) sample.broadcaster_user_name = acc.login;
+    if ("to_broadcaster_user_id" in sample && acc.user_id) sample.to_broadcaster_user_id = acc.user_id;
+    if ("to_broadcaster_user_login" in sample && acc.login) sample.to_broadcaster_user_login = acc.login;
+  }
+  el("emu-payload").value = JSON.stringify(sample, null, 2);
+}
+
+function renderDocs() {
+  const box = el("docs-container");
+  if (!box) return;
+  const q = state.docsFilter.toLowerCase();
+  const match = (obj) => !q || JSON.stringify(obj).toLowerCase().includes(q);
+
+  let html = "<h3>Channel Events (<code>&lt;base_topic&gt;/events/&lt;type&gt;</code>)</h3>";
+  for (const ev of state.docs.events.filter(match)) {
+    const scopes = (ev.required_scopes || []).map((g) => g.join(" | ")).join(", ") || "none";
+    html += `
+      <details class="doc-card">
+        <summary class="doc-head">
+          <code>${esc(ev.topic)}</code>
+          <span class="muted small">v${esc(ev.version)} • scope: <code>${esc(scopes)}</code></span>
+        </summary>
+        <pre>${esc(JSON.stringify(ev.sample, null, 2))}</pre>
+      </details>`;
+  }
+
+  html += "<h3 class='mt'>Inbound Commands (<code>&lt;base_topic&gt;/cmd/&lt;action&gt;</code>)</h3>";
+  for (const cmd of state.docs.commands.filter(match)) {
+    const scopes = (cmd.required_scopes || []).map((g) => g.join(" | ")).join(", ") || "none";
+    html += `
+      <div class="doc-card">
+        <div class="doc-head">
+          <code>${esc(cmd.topic)}</code>
+          <span class="muted small">scope: <code>${esc(scopes)}</code></span>
+        </div>
+        <div class="muted small mt">${esc(cmd.description)}</div>
+      </div>`;
+  }
+  box.innerHTML = html;
 }
 
 function renderLogs() {
@@ -340,6 +479,48 @@ el("btn-clear-logs").onclick = () => {
     state.logs.set(acc.name, []);
     renderLogs();
   }
+};
+
+el("events-filter-input").oninput = (e) => {
+  state.eventFilter = e.target.value;
+  renderEvents();
+};
+
+el("btn-clear-events").onclick = () => {
+  const acc = currentAccount();
+  if (acc) {
+    state.events.set(acc.name, []);
+    renderEvents();
+  }
+};
+
+el("docs-search-input").oninput = (e) => {
+  state.docsFilter = e.target.value;
+  renderDocs();
+};
+
+el("emu-type-select").onchange = (e) => loadEmulatorSample(e.target.value);
+document.querySelectorAll(".emu-preset").forEach((btn) => {
+  btn.onclick = () => {
+    el("emu-type-select").value = btn.dataset.type;
+    loadEmulatorSample(btn.dataset.type);
+  };
+});
+
+el("emulator-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const acc = currentAccount();
+  if (!acc) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(el("emu-payload").value);
+  } catch (err) {
+    alert("Invalid JSON: " + err.message);
+    return;
+  }
+  const type = el("emu-type-select").value;
+  const res = await sendSysCmd("event/emulate", { account: acc.name, type, event: parsed });
+  el("emu-status").textContent = res.ok ? `Emitted ${type} ✓` : `Error: ${res.error}`;
 };
 
 el("channel-add-form").onsubmit = async (e) => {

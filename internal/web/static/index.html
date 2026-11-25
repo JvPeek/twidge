@@ -63,9 +63,12 @@
 
           <nav class="tabs" role="tablist">
             <button class="tab active" data-tab="chat">Interactive Chat</button>
+            <button class="tab" data-tab="events">Events</button>
+            <button class="tab" data-tab="emulator">Emulator</button>
             <button class="tab" data-tab="logs">Bot Logs</button>
             <button class="tab" data-tab="channels">Channels &amp; Config</button>
             <button class="tab" data-tab="caps">Capabilities</button>
+            <button class="tab" data-tab="docs">Docs</button>
           </nav>
         </header>
 
@@ -85,14 +88,55 @@
           </form>
         </section>
 
+        <!-- TAB: EVENTS -->
+        <section id="tab-events" class="tab-panel">
+          <div class="logs-toolbar">
+            <input id="events-filter-input" type="text" placeholder="Filter events (e.g. channel.follow, chat, raid)…" style="flex:1">
+            <button id="btn-clear-events" class="btn btn-ghost btn-sm">Clear View</button>
+          </div>
+          <div id="events-feed" class="logs-feed"></div>
+        </section>
+
+        <!-- TAB: EMULATOR -->
+        <section id="tab-emulator" class="tab-panel">
+          <div class="card emulator-card">
+            <h3>Event Emulator</h3>
+            <p class="muted">Simulate any Twitch EventSub event through the full normalizer and MQTT pipeline.</p>
+            <div class="emu-presets">
+              <button type="button" class="chip emu-preset" data-type="channel.chat.message">Chat</button>
+              <button type="button" class="chip emu-preset" data-type="channel.follow">Follow</button>
+              <button type="button" class="chip emu-preset" data-type="channel.subscribe">Sub</button>
+              <button type="button" class="chip emu-preset" data-type="channel.subscription.gift">Gift Sub</button>
+              <button type="button" class="chip emu-preset" data-type="channel.raid">Raid</button>
+              <button type="button" class="chip emu-preset" data-type="channel.cheer">Cheer</button>
+              <button type="button" class="chip emu-preset" data-type="channel.channel_points_custom_reward_redemption.add">Redemption</button>
+              <button type="button" class="chip emu-preset" data-type="stream.online">Stream Online</button>
+            </div>
+            <form id="emulator-form" class="stack-form mt">
+              <label>
+                EventSub Type
+                <select id="emu-type-select"></select>
+              </label>
+              <label>
+                Event JSON Payload
+                <textarea id="emu-payload" rows="12" spellcheck="false"></textarea>
+              </label>
+              <div class="btn-row">
+                <button type="submit" class="btn btn-primary">Emit Event via MQTT</button>
+                <span id="emu-status" class="muted small"></span>
+              </div>
+            </form>
+          </div>
+        </section>
+
         <!-- TAB: LOGS -->
         <section id="tab-logs" class="tab-panel">
           <div class="logs-toolbar">
             <div class="filter-group">
               <button class="chip active" data-level="all">ALL</button>
-              <button class="chip" data-level="event">EVENT</button>
               <button class="chip" data-level="cmd">CMD</button>
               <button class="chip" data-level="error">ERROR</button>
+              <button class="chip" data-level="warn">WARN</button>
               <button class="chip" data-level="info">INFO</button>
             </div>
             <button id="btn-clear-logs" class="btn btn-ghost btn-sm">Clear View</button>
@@ -156,6 +200,14 @@
               <div id="caps-cmds-no" class="missing-list"></div>
             </div>
           </div>
+        </section>
+
+        <!-- TAB: DOCS -->
+        <section id="tab-docs" class="tab-panel">
+          <div class="logs-toolbar">
+            <input id="docs-search-input" type="text" placeholder="Search events, commands, or scopes…" style="flex:1">
+          </div>
+          <div id="docs-container" class="docs-container"></div>
         </section>
       </div>
     </main>

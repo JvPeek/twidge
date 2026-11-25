@@ -101,6 +101,41 @@ func TestSettingsUpdateDoesNotLeakSecret(t *testing.T) {
 	}
 }
 
+func TestEmulateChatEventPublishesEventNotLog(t *testing.T) {
+	store, err := config.NewStateStore(t.TempDir(), "twidge/_sys")
+	if err != nil {
+		t.Fatalf("NewStateStore: %v", err)
+	}
+	rec := config.AccountRecord{
+		Name:      "bot",
+		BaseTopic: "twidge/bot",
+		Enabled:   true,
+		Token: config.TokenData{
+			UserID: "100",
+			Login:  "streamer",
+		},
+	}
+	pub := newFakePub()
+	mgr := newManager(config.Config{SysTopic: "twidge/_sys"}, store, nil, pub, rec, nil)
+	mgr.EmulateEvent("channel.chat.message", []byte(`{"broadcaster_user_id":"100","broadcaster_user_login":"streamer","chatter_user_id":"200","chatter_user_login":"viewer","message_id":"m1","message":{"text":"hi"}}`))
+
+	pub.mu.Lock()
+	evTopic := pub.messages["twidge/bot/events/channel.chat.message"]
+	chatTopic := pub.messages["twidge/bot/chat/message"]
+	logTopic := pub.messages["twidge/bot/logs"]
+	pub.mu.Unlock()
+
+	if len(evTopic) == 0 || len(chatTopic) == 0 {
+		t.Fatalf("expected both events/channel.chat.message and chat/message, got ev=%q chat=%q", string(evTopic), string(chatTopic))
+	}
+	if len(logTopic) != 0 {
+		t.Fatalf("chat event must not be published to logs, got %q", string(logTopic))
+	}
+	if len(mgr.eventHistory.Recent(10)) != 1 {
+		t.Fatalf("expected 1 event in eventHistory")
+	}
+}
+
 func contains(s, sub string) bool {
 	return len(s) >= len(sub) && (s == sub || len(sub) == 0 || indexString(s, sub) >= 0)
 }

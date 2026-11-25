@@ -29,6 +29,7 @@ func main() {
 	var sup *account.Supervisor
 	mq, err := mqtt.NewClient(cfg.MQTTURL, cfg.MQTTUser, cfg.MQTTPass, cfg.SysTopic, func() {
 		if sup != nil {
+			sup.PublishDocsSnapshot()
 			sup.PublishSettingsSnapshot()
 			sup.PublishAccountsSnapshot()
 		}
