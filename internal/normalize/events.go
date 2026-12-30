@@ -72,6 +72,7 @@ type ChatMessage struct {
 	Bits      int            `json:"bits,omitempty"`
 	ReplyTo   *ReplyInfo     `json:"reply,omitempty"`
 	Security  *SecurityInfo  `json:"security,omitempty"`
+	Bot       *BotInfo       `json:"bot,omitempty"`
 	Timestamp string         `json:"timestamp"`
 }
 

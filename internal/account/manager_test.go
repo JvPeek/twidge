@@ -8,6 +8,7 @@ import (
 
 	"twidge/internal/config"
 	"twidge/internal/mqtt"
+	"twidge/internal/normalize"
 )
 
 type fakePub struct {
@@ -133,6 +134,47 @@ func TestEmulateChatEventPublishesEventNotLog(t *testing.T) {
 	}
 	if len(mgr.eventHistory.Recent(10)) != 1 {
 		t.Fatalf("expected 1 event in eventHistory")
+	}
+}
+
+func TestManagerRoutesKnownBotMessagesSeparately(t *testing.T) {
+	store, err := config.NewStateStore(t.TempDir(), "twidge/_sys")
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+	rec := config.AccountRecord{
+		Name:      "bot",
+		BaseTopic: "twidge/bot",
+		Enabled:   true,
+		Token: config.TokenData{
+			UserID: "100",
+			Login:  "streamer",
+		},
+	}
+	pub := newFakePub()
+	mgr := newManager(config.Config{SysTopic: "twidge/_sys"}, store, nil, pub, rec, nil)
+	reg := normalize.NewBotRegistry("")
+	reg.LoadEntries([]normalize.BotEntry{
+		{Name: "streamelements", BotID: "100135110", Owner: "jvpeek", OwnerID: "549112855"},
+	})
+	mgr.bots = reg
+
+	mgr.EmulateEvent("channel.chat.message", []byte(`{"broadcaster_user_id":"100","broadcaster_user_login":"streamer","chatter_user_id":"100135110","chatter_user_login":"streamelements","message_id":"m-bot","message":{"text":"Follow me!"}}`))
+
+	pub.mu.Lock()
+	botTopic := pub.messages["twidge/bot/chat/bot"]
+	botEvTopic := pub.messages["twidge/bot/events/channel.chat.bot_message"]
+	humanTopic := pub.messages["twidge/bot/events/channel.chat.message"]
+	pub.mu.Unlock()
+
+	if len(botTopic) == 0 || len(botEvTopic) == 0 {
+		t.Fatalf("expected bot message on chat/bot and events/channel.chat.bot_message, got bot=%q ev=%q", string(botTopic), string(botEvTopic))
+	}
+	if len(humanTopic) != 0 {
+		t.Fatalf("bot message must not be published to events/channel.chat.message, got %q", string(humanTopic))
+	}
+	if !contains(string(botTopic), `"is_bot":true`) || !contains(string(botTopic), `"owner":"jvpeek"`) {
+		t.Fatalf("expected bot metadata in payload, got %q", string(botTopic))
 	}
 }
 

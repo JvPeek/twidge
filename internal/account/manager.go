@@ -27,6 +27,7 @@ type Supervisor struct {
 	oauth    *auth.Manager
 	mq       mqtt.Publisher
 	sysTopic string
+	bots     *normalize.BotRegistry
 
 	mu       sync.RWMutex
 	managers map[string]*Manager
@@ -41,6 +42,7 @@ func NewSupervisor(cfg config.Config, store *config.StateStore, oauth *auth.Mana
 		oauth:    oauth,
 		mq:       mq,
 		sysTopic: strings.Trim(cfg.SysTopic, "/"),
+		bots:     normalize.NewBotRegistry(normalize.DefaultBotsURL),
 		managers: make(map[string]*Manager),
 	}
 }
@@ -50,6 +52,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.mu.Lock()
 	s.ctx = ctx
 	s.mu.Unlock()
+
+	if s.bots != nil {
+		s.bots.StartAutoRefresh(ctx)
+	}
 
 	if err := s.mq.Subscribe(s.sysTopic+"/cmd/#", s.handleSysCommand); err != nil {
 		return err
@@ -170,6 +176,7 @@ func (s *Supervisor) startAccount(rec config.AccountRecord) {
 		delete(s.managers, rec.Name)
 	}
 	mgr := newManager(s.cfg, s.store, s.oauth, s.mq, rec, s.PublishAccountsSnapshot)
+	mgr.bots = s.bots
 	s.managers[rec.Name] = mgr
 	ctx := s.ctx
 	s.mu.Unlock()
@@ -427,6 +434,7 @@ type Manager struct {
 	store      *config.StateStore
 	oauth      *auth.Manager
 	mq         mqtt.Publisher
+	bots       *normalize.BotRegistry
 	onSnapshot func()
 
 	mu          sync.RWMutex
@@ -657,7 +665,25 @@ func (m *Manager) processEvent(subType string, rawEnvelope json.RawMessage, even
 
 	norm := normalize.EventSub(subType, event)
 	if msg, ok := norm.Payload.(normalize.ChatMessage); ok {
+		if m.bots != nil {
+			if bot := m.bots.Lookup(msg.User.ID, msg.User.Login); bot != nil {
+				msg.Bot = bot
+				norm.Payload = msg
+			}
+		}
 		m.chatHistory.Add(msg)
+		if msg.Bot != nil && msg.Bot.IsBot {
+			_ = m.mq.PublishJSON(base+"/events/channel.chat.bot_message", false, msg)
+			_ = m.mq.PublishJSON(base+"/chat/bot", false, msg)
+			m.eventHistory.Add(EventRecord{
+				Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+				Type:      "channel.chat.bot_message",
+				Subtopic:  "events/channel.chat.bot_message",
+				Emulated:  emulated,
+				Payload:   msg,
+			})
+			return
+		}
 	}
 
 	// Publish every channel event uniformly under <base_topic>/events/<subType>.
