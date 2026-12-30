@@ -672,6 +672,19 @@ func (m *Manager) processEvent(subType string, rawEnvelope json.RawMessage, even
 			}
 		}
 		m.chatHistory.Add(msg)
+		if !emulated && (msg.Bot == nil || !msg.Bot.IsBot) && strings.EqualFold(strings.TrimSpace(msg.Text), "!ping") {
+			m.mu.RLock()
+			helixClient := m.helix
+			selfID := m.rec.Token.UserID
+			m.mu.RUnlock()
+			if helixClient != nil && msg.Channel.ID != "" && selfID != "" {
+				go func(cid, sid, replyID string) {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					_, _ = helixClient.SendChatMessage(ctx, cid, sid, "twidge up", replyID)
+				}(msg.Channel.ID, selfID, msg.ID)
+			}
+		}
 		if msg.Bot != nil && msg.Bot.IsBot {
 			_ = m.mq.PublishJSON(base+"/events/channel.chat.bot_message", false, msg)
 			_ = m.mq.PublishJSON(base+"/chat/bot", false, msg)
