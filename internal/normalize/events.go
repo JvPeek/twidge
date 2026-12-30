@@ -71,6 +71,7 @@ type ChatMessage struct {
 	Badges    []ChatBadge    `json:"badges,omitempty"`
 	Bits      int            `json:"bits,omitempty"`
 	ReplyTo   *ReplyInfo     `json:"reply,omitempty"`
+	Security  *SecurityInfo  `json:"security,omitempty"`
 	Timestamp string         `json:"timestamp"`
 }
 
@@ -131,6 +132,19 @@ func normalizeChatMessage(raw json.RawMessage) ChatMessage {
 	}
 	_ = json.Unmarshal(raw, &ev)
 
+	cleanText, sec := InspectAndSanitizeChat(ev.Message.Text)
+	frags := ev.Message.Fragments
+	if sec != nil && len(frags) > 0 {
+		sanitized := make([]ChatFragment, len(frags))
+		copy(sanitized, frags)
+		for i := range sanitized {
+			if sanitized[i].Type == "text" {
+				sanitized[i].Text = sanitizeText(sanitized[i].Text)
+			}
+		}
+		frags = sanitized
+	}
+
 	msg := ChatMessage{
 		ID: ev.MessageID,
 		Channel: UserInfo{
@@ -143,11 +157,12 @@ func normalizeChatMessage(raw json.RawMessage) ChatMessage {
 			Login:       ev.ChatterUserLogin,
 			DisplayName: ev.ChatterUserName,
 		},
-		Text:      ev.Message.Text,
-		Fragments: ev.Message.Fragments,
+		Text:      cleanText,
+		Fragments: frags,
 		Emotes:    extractChatEmotes(ev.Message.Fragments),
 		Color:     ev.Color,
 		Badges:    ev.Badges,
+		Security:  sec,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	}
 	if ev.Cheer != nil {
