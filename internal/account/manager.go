@@ -142,6 +142,7 @@ func (s *Supervisor) UpsertFromOAuth(res auth.CallbackResult) error {
 	if ok {
 		rec.Channels = existing.Channels
 		rec.PublishRaw = existing.PublishRaw
+		rec.RespondToPing = existing.RespondToPing
 		if res.BaseTopic == "" {
 			rec.BaseTopic = existing.BaseTopic
 		}
@@ -173,8 +174,9 @@ func (s *Supervisor) PublishAccountsSnapshot() {
 			"name":         r.Name,
 			"base_topic":   r.BaseTopic,
 			"channels":     r.Channels,
-			"publish_raw":  r.PublishRaw,
-			"enabled":      r.Enabled,
+			"publish_raw":     r.PublishRaw,
+			"respond_to_ping": r.RespondToPing,
+			"enabled":         r.Enabled,
 			"user_id":      r.Token.UserID,
 			"login":        r.Token.Login,
 			"scopes":       r.Token.Scopes,
@@ -266,6 +268,9 @@ func (s *Supervisor) handleSysCommand(topic string, payload []byte) {
 		}
 		if pr, ok := req["publish_raw"].(bool); ok {
 			rec.PublishRaw = pr
+		}
+		if rp, ok := req["respond_to_ping"].(bool); ok {
+			rec.RespondToPing = rp
 		}
 		if en, ok := req["enabled"].(bool); ok {
 			rec.Enabled = en
@@ -694,11 +699,12 @@ func (m *Manager) processEvent(subType string, rawEnvelope json.RawMessage, even
 		m.chatHistory.Add(msg)
 		if !emulated && (msg.Bot == nil || !msg.Bot.IsBot) && strings.EqualFold(strings.TrimSpace(msg.Text), "!ping") {
 			m.mu.RLock()
+			respondPing := m.rec.RespondToPing
 			helixClient := m.helix
 			selfID := m.rec.Token.UserID
 			onPing := m.onPing
 			m.mu.RUnlock()
-			if helixClient != nil && onPing != nil && msg.Channel.ID != "" && selfID != "" {
+			if respondPing && helixClient != nil && onPing != nil && msg.Channel.ID != "" && selfID != "" {
 				go onPing(helixClient, msg.Channel.ID, selfID, msg.ID)
 			}
 		}

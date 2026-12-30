@@ -399,6 +399,7 @@ function renderChannelsConfig() {
   if (!acc) return;
   el("cfg-base-topic").value = acc.base_topic || "";
   el("cfg-publish-raw").checked = !!acc.publish_raw;
+  el("cfg-respond-ping").checked = !!acc.respond_to_ping;
   el("cfg-enabled").checked = acc.enabled !== false;
 
   const ul = el("channel-list");
@@ -542,6 +543,7 @@ el("account-config-form").onsubmit = async (e) => {
     account: acc.name,
     base_topic: el("cfg-base-topic").value.trim(),
     publish_raw: el("cfg-publish-raw").checked,
+    respond_to_ping: el("cfg-respond-ping").checked,
     enabled: el("cfg-enabled").checked,
   });
   if (!res.ok) alert("Save failed: " + res.error);

@@ -64,12 +64,13 @@ type ChannelTarget struct {
 
 // AccountRecord represents a persisted Twitch account configuration and token.
 type AccountRecord struct {
-	Name       string          `json:"name"`
-	BaseTopic  string          `json:"base_topic"`
-	Channels   []ChannelTarget `json:"channels"`
-	PublishRaw bool            `json:"publish_raw"`
-	Enabled    bool            `json:"enabled"`
-	Token      TokenData       `json:"token"`
+	Name          string          `json:"name"`
+	BaseTopic     string          `json:"base_topic"`
+	Channels      []ChannelTarget `json:"channels"`
+	PublishRaw    bool            `json:"publish_raw"`
+	RespondToPing bool            `json:"respond_to_ping"`
+	Enabled       bool            `json:"enabled"`
+	Token         TokenData       `json:"token"`
 }
 
 // TwitchAppConfig stores Twitch Developer Application credentials.
