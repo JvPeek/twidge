@@ -1,6 +1,7 @@
 package normalize
 
 import (
+	"html"
 	"net/url"
 	"regexp"
 	"strings"
@@ -22,11 +23,15 @@ var attackRules = []attackRule{
 	{
 		name: "xss",
 		re: regexp.MustCompile(`(?i)(` +
+			`<\s*/*\s*script[\s/>]|` +
 			`<\s*script\b[^>]*>[\s\S]*?<\s*/\s*script\s*>|` +
-			`<\s*/?\s*script\b|` +
-			`<\s*(iframe|object|embed|svg)\b[^>]*(on\w+\s*=|src\s*=)|` +
-			`\bon(error|load|click|mouseover)\s*=\s*[^\s]*|` +
-			`javascript:\s*[^\s]*` +
+			`<\s*(iframe|object|embed|svg|math|body|meta|base|link|form|details|marquee)\b[^>]*>|` +
+			`<\s*(img|video|audio|source|input|a)\b[^>]*(on[a-z]+\s*=|(?:src|href|data|poster|formaction)\s*=\s*['"\s]*(?:javascript|vbscript|data:text/html))|` +
+			`\bon(error|load|click|dblclick|mouseover|mouseenter|focus|blur|toggle|start|animationstart|transitionend|pointerenter|auxclick)\s*=|` +
+			`j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t\s*:|` +
+			`v\s*b\s*s\s*c\s*r\s*i\s*p\s*t\s*:|` +
+			`data:\s*text/html|` +
+			`expression\s*\(` +
 			`)`),
 	},
 	{
@@ -50,16 +55,14 @@ var attackRules = []attackRule{
 }
 
 // InspectAndSanitizeChat checks a chat message for XSS, SQLi, or code injection patterns.
-// If any pattern matches, it returns a sanitized message text and SecurityInfo metadata.
+// It inspects raw, URL-decoded, HTML-entity-decoded, and control-char-stripped variants
+// to catch OWASP XSS filter evasion techniques.
 func InspectAndSanitizeChat(text string) (string, *SecurityInfo) {
 	if text == "" {
 		return text, nil
 	}
 
-	candidates := []string{text}
-	if unescaped, err := url.QueryUnescape(text); err == nil && unescaped != text {
-		candidates = append(candidates, unescaped)
-	}
+	candidates := buildCandidates(text)
 
 	var matched []string
 	seen := make(map[string]bool)
@@ -83,10 +86,37 @@ func InspectAndSanitizeChat(text string) (string, *SecurityInfo) {
 	}
 }
 
+func buildCandidates(text string) []string {
+	candidates := []string{text}
+	if unescaped, err := url.QueryUnescape(text); err == nil && unescaped != text {
+		candidates = append(candidates, unescaped)
+	}
+	htmlDecoded := html.UnescapeString(text)
+	if htmlDecoded != text {
+		candidates = append(candidates, htmlDecoded)
+	}
+	stripped := stripControlAndBreaks(htmlDecoded)
+	if stripped != htmlDecoded && stripped != text {
+		candidates = append(candidates, stripped)
+	}
+	return candidates
+}
+
+func stripControlAndBreaks(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == 0 || r == '\t' || r == '\n' || r == '\r' || (r > 0 && r < 0x20) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func sanitizeText(text string) string {
 	clean := text
 	if unescaped, err := url.QueryUnescape(text); err == nil && unescaped != text {
-		// Also neutralize URL-encoded SQLi/XSS payloads if they triggered detection.
 		for _, rule := range attackRules {
 			if rule.re.MatchString(unescaped) {
 				clean = unescaped

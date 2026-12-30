@@ -32,4 +32,23 @@ func TestInspectAndSanitizeChat(t *testing.T) {
 	if secURL == nil || !secURL.HackAttempt || strings.Contains(strings.ToLower(cleanURL), "union") {
 		t.Fatalf("expected URL-encoded SQLi caught and sanitized, got clean=%q sec=%+v", cleanURL, secURL)
 	}
+
+	evasions := []string{
+		`<IMG SRC=JaVaScRiPt:alert('XSS')>`,
+		`<IMG SRC=&#x6A&#x61&#x76&#x61&#x73&#x63&#x72&#x69&#x70&#x74&#x3A;alert('XSS')>`,
+		`<SCRIPT/XSS SRC="http://xss.rocks/xss.js"></SCRIPT>`,
+		`<details open ontoggle=alert(1)>`,
+		`<svg onload=alert(1)>`,
+		`<BODY ONLOAD=alert('XSS')>`,
+		`<IFRAME SRC="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="></IFRAME>`,
+	}
+	for _, payload := range evasions {
+		c, s := InspectAndSanitizeChat(payload)
+		if s == nil || !s.HackAttempt {
+			t.Fatalf("expected OWASP evasion %q to be caught, got clean=%q sec=%+v", payload, c, s)
+		}
+		if strings.Contains(c, "<") || strings.Contains(c, ">") {
+			t.Fatalf("expected angle brackets sanitized in %q, got %q", payload, c)
+		}
+	}
 }
