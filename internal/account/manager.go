@@ -32,6 +32,20 @@ type Supervisor struct {
 	mu       sync.RWMutex
 	managers map[string]*Manager
 	ctx      context.Context
+
+	pingMu sync.Mutex
+	pings  map[string]*pendingPing
+}
+
+type pongEntry struct {
+	name string
+	rtt  time.Duration
+}
+
+type pendingPing struct {
+	sentAt  time.Time
+	entries []pongEntry
+	seen    map[string]bool
 }
 
 // NewSupervisor creates a multi-account Supervisor.
@@ -44,6 +58,7 @@ func NewSupervisor(cfg config.Config, store *config.StateStore, oauth *auth.Mana
 		sysTopic: strings.Trim(cfg.SysTopic, "/"),
 		bots:     normalize.NewBotRegistry(normalize.DefaultBotsURL),
 		managers: make(map[string]*Manager),
+		pings:    make(map[string]*pendingPing),
 	}
 }
 
@@ -58,6 +73,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 
 	if err := s.mq.Subscribe(s.sysTopic+"/cmd/#", s.handleSysCommand); err != nil {
+		return err
+	}
+	if err := s.mq.Subscribe(s.sysTopic+"/pong", s.handlePong); err != nil {
 		return err
 	}
 
@@ -177,6 +195,7 @@ func (s *Supervisor) startAccount(rec config.AccountRecord) {
 	}
 	mgr := newManager(s.cfg, s.store, s.oauth, s.mq, rec, s.PublishAccountsSnapshot)
 	mgr.bots = s.bots
+	mgr.onPing = s.triggerPing
 	s.managers[rec.Name] = mgr
 	ctx := s.ctx
 	s.mu.Unlock()
@@ -435,6 +454,7 @@ type Manager struct {
 	oauth      *auth.Manager
 	mq         mqtt.Publisher
 	bots       *normalize.BotRegistry
+	onPing     func(helixClient *helix.Client, broadcasterID, selfID, replyToID string)
 	onSnapshot func()
 
 	mu          sync.RWMutex
@@ -676,13 +696,10 @@ func (m *Manager) processEvent(subType string, rawEnvelope json.RawMessage, even
 			m.mu.RLock()
 			helixClient := m.helix
 			selfID := m.rec.Token.UserID
+			onPing := m.onPing
 			m.mu.RUnlock()
-			if helixClient != nil && msg.Channel.ID != "" && selfID != "" {
-				go func(cid, sid, replyID string) {
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
-					_, _ = helixClient.SendChatMessage(ctx, cid, sid, "twidge up", replyID)
-				}(msg.Channel.ID, selfID, msg.ID)
+			if helixClient != nil && onPing != nil && msg.Channel.ID != "" && selfID != "" {
+				go onPing(helixClient, msg.Channel.ID, selfID, msg.ID)
 			}
 		}
 		if msg.Bot != nil && msg.Bot.IsBot {
@@ -972,6 +989,69 @@ func (m *Manager) resolveUserField(ctx context.Context, body map[string]any, idK
 		return u.ID, nil
 	}
 	return "", fmt.Errorf("missing %s or %s", idKey, loginKey)
+}
+
+func (s *Supervisor) triggerPing(helixClient *helix.Client, broadcasterID, selfID, replyToID string) {
+	pingID := fmt.Sprintf("%d", time.Now().UnixNano())
+	now := time.Now()
+
+	s.pingMu.Lock()
+	if s.pings == nil {
+		s.pings = make(map[string]*pendingPing)
+	}
+	s.pings[pingID] = &pendingPing{
+		sentAt: now,
+		seen:   make(map[string]bool),
+	}
+	s.pingMu.Unlock()
+
+	_ = s.mq.PublishJSON(s.sysTopic+"/ping", false, map[string]string{
+		"ping_id":    pingID,
+		"channel_id": broadcasterID,
+	})
+
+	time.Sleep(3 * time.Second)
+
+	s.pingMu.Lock()
+	pending := s.pings[pingID]
+	delete(s.pings, pingID)
+	s.pingMu.Unlock()
+
+	parts := []string{"twidge (0ms)"}
+	if pending != nil {
+		for _, e := range pending.entries {
+			parts = append(parts, fmt.Sprintf("%s (%dms)", e.name, e.rtt.Milliseconds()))
+		}
+	}
+	reply := "Pong: " + strings.Join(parts, ", ")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = helixClient.SendChatMessage(ctx, broadcasterID, selfID, reply, replyToID)
+}
+
+func (s *Supervisor) handlePong(_ string, payload []byte) {
+	var msg struct {
+		PingID string `json:"ping_id"`
+		Name   string `json:"name"`
+	}
+	if err := json.Unmarshal(payload, &msg); err != nil {
+		return
+	}
+	msg.PingID = strings.TrimSpace(msg.PingID)
+	msg.Name = strings.TrimSpace(msg.Name)
+	if msg.PingID == "" || msg.Name == "" {
+		return
+	}
+
+	s.pingMu.Lock()
+	defer s.pingMu.Unlock()
+	p, ok := s.pings[msg.PingID]
+	if !ok || p.seen[msg.Name] {
+		return
+	}
+	p.seen[msg.Name] = true
+	rtt := time.Since(p.sentAt).Round(time.Millisecond)
+	p.entries = append(p.entries, pongEntry{name: msg.Name, rtt: rtt})
 }
 
 func strOr(v any, fallback string) string {
