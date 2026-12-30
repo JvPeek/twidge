@@ -142,7 +142,6 @@ func (s *Supervisor) UpsertFromOAuth(res auth.CallbackResult) error {
 	if ok {
 		rec.Channels = existing.Channels
 		rec.PublishRaw = existing.PublishRaw
-		rec.RespondToPing = existing.RespondToPing
 		if res.BaseTopic == "" {
 			rec.BaseTopic = existing.BaseTopic
 		}
@@ -174,9 +173,8 @@ func (s *Supervisor) PublishAccountsSnapshot() {
 			"name":         r.Name,
 			"base_topic":   r.BaseTopic,
 			"channels":     r.Channels,
-			"publish_raw":     r.PublishRaw,
-			"respond_to_ping": r.RespondToPing,
-			"enabled":         r.Enabled,
+			"publish_raw":  r.PublishRaw,
+			"enabled":      r.Enabled,
 			"user_id":      r.Token.UserID,
 			"login":        r.Token.Login,
 			"scopes":       r.Token.Scopes,
@@ -269,9 +267,6 @@ func (s *Supervisor) handleSysCommand(topic string, payload []byte) {
 		if pr, ok := req["publish_raw"].(bool); ok {
 			rec.PublishRaw = pr
 		}
-		if rp, ok := req["respond_to_ping"].(bool); ok {
-			rec.RespondToPing = rp
-		}
 		if en, ok := req["enabled"].(bool); ok {
 			rec.Enabled = en
 		}
@@ -340,6 +335,40 @@ func (s *Supervisor) handleSysCommand(topic string, payload []byte) {
 			return
 		}
 		mgr.UpdateRecord(rec)
+		s.PublishAccountsSnapshot()
+		reply(true, map[string]any{"channels": rec.Channels}, "")
+
+	case "channel/update":
+		channelLogin, _ := req["channel"].(string)
+		channelLogin = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(channelLogin), "@"))
+		rec, ok := s.store.Get(accName)
+		if !ok {
+			reply(false, nil, fmt.Sprintf("account %q not found", accName))
+			return
+		}
+		updated := false
+		if rp, hasRP := req["respond_to_ping"].(bool); hasRP {
+			for i := range rec.Channels {
+				if strings.EqualFold(rec.Channels[i].Login, channelLogin) || rec.Channels[i].ID == channelLogin {
+					rec.Channels[i].RespondToPing = rp
+					updated = true
+				}
+			}
+		}
+		if !updated {
+			reply(false, nil, fmt.Sprintf("channel %q not found on account %q", channelLogin, accName))
+			return
+		}
+		if err := s.store.Upsert(rec); err != nil {
+			reply(false, nil, err.Error())
+			return
+		}
+		s.mu.RLock()
+		mgr := s.managers[accName]
+		s.mu.RUnlock()
+		if mgr != nil {
+			mgr.UpdateRecord(rec)
+		}
 		s.PublishAccountsSnapshot()
 		reply(true, map[string]any{"channels": rec.Channels}, "")
 
@@ -699,7 +728,13 @@ func (m *Manager) processEvent(subType string, rawEnvelope json.RawMessage, even
 		m.chatHistory.Add(msg)
 		if !emulated && (msg.Bot == nil || !msg.Bot.IsBot) && strings.EqualFold(strings.TrimSpace(msg.Text), "!ping") {
 			m.mu.RLock()
-			respondPing := m.rec.RespondToPing
+			respondPing := false
+			for _, ch := range m.rec.Channels {
+				if (msg.Channel.ID != "" && ch.ID == msg.Channel.ID) || strings.EqualFold(ch.Login, msg.Channel.Login) {
+					respondPing = ch.RespondToPing
+					break
+				}
+			}
 			helixClient := m.helix
 			selfID := m.rec.Token.UserID
 			onPing := m.onPing

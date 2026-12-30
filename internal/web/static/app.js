@@ -399,7 +399,6 @@ function renderChannelsConfig() {
   if (!acc) return;
   el("cfg-base-topic").value = acc.base_topic || "";
   el("cfg-publish-raw").checked = !!acc.publish_raw;
-  el("cfg-respond-ping").checked = !!acc.respond_to_ping;
   el("cfg-enabled").checked = acc.enabled !== false;
 
   const ul = el("channel-list");
@@ -408,11 +407,23 @@ function renderChannelsConfig() {
     const li = document.createElement("li");
     li.className = "channel-item";
     li.innerHTML = `<span>#${esc(ch.login)} <span class="muted small">(${esc(ch.id)})</span></span>`;
+    const actions = document.createElement("span");
+    actions.className = "channel-actions";
+    const pingLbl = document.createElement("label");
+    pingLbl.className = "checkbox-row small";
+    const pingChk = document.createElement("input");
+    pingChk.type = "checkbox";
+    pingChk.checked = !!ch.respond_to_ping;
+    pingChk.onchange = () => sendSysCmd("channel/update", { account: acc.name, channel: ch.login, respond_to_ping: pingChk.checked });
+    pingLbl.appendChild(pingChk);
+    pingLbl.appendChild(document.createTextNode(" !ping"));
     const btn = document.createElement("button");
     btn.className = "btn btn-ghost btn-sm";
     btn.textContent = "Remove";
     btn.onclick = () => sendSysCmd("channel/remove", { account: acc.name, channel: ch.login });
-    li.appendChild(btn);
+    actions.appendChild(pingLbl);
+    actions.appendChild(btn);
+    li.appendChild(actions);
     ul.appendChild(li);
   }
 }
@@ -543,7 +554,6 @@ el("account-config-form").onsubmit = async (e) => {
     account: acc.name,
     base_topic: el("cfg-base-topic").value.trim(),
     publish_raw: el("cfg-publish-raw").checked,
-    respond_to_ping: el("cfg-respond-ping").checked,
     enabled: el("cfg-enabled").checked,
   });
   if (!res.ok) alert("Save failed: " + res.error);
