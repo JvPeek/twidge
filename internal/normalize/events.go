@@ -19,17 +19,59 @@ type ChatBadge struct {
 	Info  string `json:"info,omitempty"`
 }
 
+// ChatCheermote holds cheermote metadata on a chat message fragment.
+type ChatCheermote struct {
+	Prefix string `json:"prefix"`
+	Bits   int    `json:"bits"`
+	Tier   int    `json:"tier"`
+}
+
+// ChatFragmentEmote holds emote metadata on a chat message fragment.
+type ChatFragmentEmote struct {
+	ID         string   `json:"id"`
+	EmoteSetID string   `json:"emote_set_id,omitempty"`
+	OwnerID    string   `json:"owner_id,omitempty"`
+	Format     []string `json:"format,omitempty"`
+}
+
+// ChatMention holds mentioned user metadata on a chat message fragment.
+type ChatMention struct {
+	UserID    string `json:"user_id"`
+	UserLogin string `json:"user_login"`
+	UserName  string `json:"user_name,omitempty"`
+}
+
+// ChatFragment represents a single ordered segment of a Twitch chat message.
+type ChatFragment struct {
+	Type      string             `json:"type"`
+	Text      string             `json:"text"`
+	Cheermote *ChatCheermote     `json:"cheermote,omitempty"`
+	Emote     *ChatFragmentEmote `json:"emote,omitempty"`
+	Mention   *ChatMention       `json:"mention,omitempty"`
+}
+
+// ChatEmote summarizes a unique emote used in a normalized chat message.
+type ChatEmote struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	EmoteSetID string   `json:"emote_set_id,omitempty"`
+	OwnerID    string   `json:"owner_id,omitempty"`
+	Format     []string `json:"format,omitempty"`
+}
+
 // ChatMessage is the normalized MQTT payload for <base_topic>/chat/message.
 type ChatMessage struct {
-	ID        string      `json:"id"`
-	Channel   UserInfo    `json:"channel"`
-	User      UserInfo    `json:"user"`
-	Text      string      `json:"text"`
-	Color     string      `json:"color,omitempty"`
-	Badges    []ChatBadge `json:"badges,omitempty"`
-	Bits      int         `json:"bits,omitempty"`
-	ReplyTo   *ReplyInfo  `json:"reply,omitempty"`
-	Timestamp string      `json:"timestamp"`
+	ID        string         `json:"id"`
+	Channel   UserInfo       `json:"channel"`
+	User      UserInfo       `json:"user"`
+	Text      string         `json:"text"`
+	Fragments []ChatFragment `json:"fragments,omitempty"`
+	Emotes    []ChatEmote    `json:"emotes,omitempty"`
+	Color     string         `json:"color,omitempty"`
+	Badges    []ChatBadge    `json:"badges,omitempty"`
+	Bits      int            `json:"bits,omitempty"`
+	ReplyTo   *ReplyInfo     `json:"reply,omitempty"`
+	Timestamp string         `json:"timestamp"`
 }
 
 // ReplyInfo holds parent message metadata for chat replies.
@@ -72,7 +114,8 @@ func normalizeChatMessage(raw json.RawMessage) ChatMessage {
 		MessageID            string `json:"message_id"`
 		Color                string `json:"color"`
 		Message              struct {
-			Text string `json:"text"`
+			Text      string         `json:"text"`
+			Fragments []ChatFragment `json:"fragments"`
 		} `json:"message"`
 		Badges []ChatBadge `json:"badges"`
 		Cheer  *struct {
@@ -101,6 +144,8 @@ func normalizeChatMessage(raw json.RawMessage) ChatMessage {
 			DisplayName: ev.ChatterUserName,
 		},
 		Text:      ev.Message.Text,
+		Fragments: ev.Message.Fragments,
+		Emotes:    extractChatEmotes(ev.Message.Fragments),
 		Color:     ev.Color,
 		Badges:    ev.Badges,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -120,6 +165,32 @@ func normalizeChatMessage(raw json.RawMessage) ChatMessage {
 		}
 	}
 	return msg
+}
+
+func extractChatEmotes(fragments []ChatFragment) []ChatEmote {
+	if len(fragments) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var emotes []ChatEmote
+	for _, f := range fragments {
+		if f.Type != "emote" || f.Emote == nil {
+			continue
+		}
+		key := f.Emote.ID + "\x00" + f.Text
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		emotes = append(emotes, ChatEmote{
+			ID:         f.Emote.ID,
+			Name:       f.Text,
+			EmoteSetID: f.Emote.EmoteSetID,
+			OwnerID:    f.Emote.OwnerID,
+			Format:     f.Emote.Format,
+		})
+	}
+	return emotes
 }
 
 func passthroughWithType(subType string, raw json.RawMessage) map[string]any {

@@ -24,7 +24,21 @@ func SampleEventPayload(subType, broadcasterID, broadcasterLogin string) json.Ra
 		base["chatter_user_name"] = "EmulatedViewer"
 		base["message_id"] = "emu-msg-001"
 		base["color"] = "#9146FF"
-		base["message"] = map[string]any{"text": "Hello from the twidge emulator!"}
+		base["message"] = map[string]any{
+			"text": "Hello from the twidge emulator! Kappa",
+			"fragments": []map[string]any{
+				{"type": "text", "text": "Hello from the twidge emulator! "},
+				{
+					"type": "emote",
+					"text": "Kappa",
+					"emote": map[string]any{
+						"id":           "25",
+						"emote_set_id": "0",
+						"format":       []string{"static"},
+					},
+				},
+			},
+		}
 		base["badges"] = []map[string]any{{"set_id": "subscriber", "id": "12"}}
 	case "channel.chat.notification":
 		base["chatter_user_id"] = "987654"
