@@ -185,6 +185,7 @@ func (s *Supervisor) PublishAccountsSnapshot() {
 	s.mu.RUnlock()
 
 	_ = s.mq.PublishJSON(s.sysTopic+"/accounts", true, map[string]any{"accounts": out})
+	s.PublishServiceManifest()
 }
 
 func (s *Supervisor) startAccount(rec config.AccountRecord) {

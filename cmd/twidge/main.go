@@ -32,6 +32,7 @@ func main() {
 			sup.PublishDocsSnapshot()
 			sup.PublishSettingsSnapshot()
 			sup.PublishAccountsSnapshot()
+			sup.PublishServiceManifest()
 		}
 	})
 	if err != nil {
